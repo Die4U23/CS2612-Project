@@ -1,9 +1,8 @@
 # 文法设计（Grammar）
 
-> 状态：草案 v0.2 · 维护人：B · 评审人：A
+> 状态：冻结版 v1.0 · 唯一维护人：B · 评审人：A
 >
-> 本文档只写**结构与决策**，不写最终代码；`parser.y` 由 B 依此实现。
-> **v0.2 起，本文档的每条结论都附带 bison 3.8.2 的实测结果**（见 §3.3）。v0.1 中的声明符方案与表达式层方案已被实测否定，不再沿用。
+> 本文规定正式文法。M1 仅冻结声明、语义值与诊断，起始规则为空。§3.3 是历史方案对比，不能代替正式文法的验证。
 
 ## 1. 目标与硬性约束
 
@@ -11,7 +10,7 @@
 | --- | --- |
 | 零冲突（S/R 与 R/R 都为 0） | Quiz0930b 第 1 节：“使用 Bison 语法分析器不应当产生冲突” |
 | 覆盖 【B】~【J】全部条目 | 见 `overview.md` §2 |
-| 不做语义分析、不建类型表 | 【E】节：“只需得到花括号构成的树结构” |
+| 纯语法识别，不建 AST、不建类型表 | 【E】递归识别花括号嵌套，不做类型匹配 |
 | 不使用 GLR、不使用错误恢复规则 | 门禁 G2 的可信度 |
 | `%expect 0` 允许，`%expect 非零` 禁止 | 前者是硬门禁，后者是掩盖冲突 |
 
@@ -38,9 +37,9 @@ postfix    ──> primary ('[' … ']' | '(' 实参表 ')' | '.' ID | '->' ID |
 primary    ──> ID | 常量 | '(' expression ')'
 ```
 
-强制类型转换在 **cast 层**，不在 `primary` 层——这是 v0.1 画错的一处，会导致 `(int *)p` 无法作为普通表达式出现，详见 §5.1。
+强制类型转换位于 **cast 层**，以确保 `(int *)p` 能作为普通表达式出现，见 §5.1。
 
-本文档的规则草案中，`X_opt` 表示“可选的 X”（正式实现时展开成 `X` 与空产生式两条规则）。
+本文档的文法片段中，`X_opt` 表示“可选的 X”（正式实现时展开成 `X` 与空产生式两条规则）。
 
 ## 3. 关键决策一览
 
@@ -55,18 +54,18 @@ primary    ──> ID | 常量 | '(' expression ')'
 | D7 | 是否启用错误恢复（`error ';'`） | 不启用 | 恢复规则极易引入新冲突 |
 | D8 | 函数指针不能做函数头（【D】）如何在语法层拒绝 | **文法不区分，在 `function_definition` 的语义动作里查声明符形状** | 语法层拆出 `function_declarator` 实测产生 1 S/R + 1 R/R 冲突（v4），不可采用；形状检查不影响冲突数，见 §4.4 |
 
-### 3.3 实测记录（bison 3.8.2，`bison -o out.c x.y`）
+### 3.3 历史变体记录（Bison 3.8.2）
 
 | 变体 | 与本版差异 | 结果 | 结论 |
 | --- | --- | --- | --- |
-| v1 | `binary_expression` 基项写 `unary_expression`（v0.1 原文） | 0 冲突 | 冲突数为 0 但 cast 不可达，`(int *)p;` 会被判语法错误 → **v0.1 的实质错误** |
+| v1 | `binary_expression` 基项写 `unary_expression` | 0 冲突 | cast 不可达，`(int *)p;` 会被拒绝 |
 | v2 | `binary_expression` 基项写 `cast_expression`，赋值左部仍 `unary_expression`（**本版采用**） | 0 冲突 | 最小修正即可，不必改赋值左部 |
-| v3 | 拆 `declarator` / `abstract_declarator`，用 `any_declarator` 中转（v0.1 原文） | **2 个 S/R** | 反例都在参数声明：`declaration_specifiers . '(' …` 处无法区分“括号声明符”与“无参函数后缀” |
+| v3 | 拆 `declarator` / `abstract_declarator`，用 `any_declarator` 中转 | **2 个 S/R** | 参数声明无法区分括号声明符与无参函数后缀 |
 | v4 | 函数定义改用独立 `function_declarator` | **1 S/R + 1 R/R** | 声明符与函数声明符共享长前缀，归约时冲突 → 不可采用 |
 | v6 | 统一声明符，且类型名也用统一声明符 | 0 冲突 | 但 `sizeof(int x)` 被接受（类型名里出现具体声明符） |
 | v7 | 统一声明符 + 类型名只用抽象声明符（**本版采用**） | 0 冲突 | 既满足【C】`sizeof(int (*)(int x))`，又拒绝 `sizeof(int x)` |
 
-复现方式见 §10。B 实现时必须自己再跑一遍，不要只信这张表。
+正式实现须按 §10 重跑冲突检查，并通过 §4.4 对应的程序用例。
 
 ## 4. 声明符（全项目最容易出问题的地方）
 
@@ -117,8 +116,8 @@ type_name
 ### 4.2 三个必须守住的细节
 
 1. **统一声明符的 `declarator` 允许空名字**，靠 `'[' … ']'` 与 `'(' … ')'` 两个“无名字后缀”产生式覆盖抽象形态；**但不能让整个 `declarator` 派生空**，否则 `()` 会同时匹配“空括号声明符”和“空参数表”，回到 v3 的冲突。空括号 `()` 永远只解释为空参数表。
-2. **`abstract_declarator` 不能写成 `pointer | pointer? direct_abstract_declarator`**——两个分支都能派生单独的 `*`，产生 R/R 冲突。必须写成 `pointer direct_abstract_declarator_opt | direct_abstract_declarator`。
-3. **参数里名字可选，类型名里名字不可选**。`int apply(int (*)(int), int)`（【D】第 8 条）靠 `declarator_opt` 允许空；`sizeof(int (*)(int x))`（【C】第 5 条）靠参数里的 `declarator_opt` 允许 `x`。两者都成立而 `sizeof(int x)` 被拒——这是 v7 相对 v6 的唯一改进，也是 D1 的核心。
+2. 抽象声明符沿用 §4.1 的写法，单独的 `*` 由 `pointer direct_abstract_declarator_opt` 派生。
+3. 类型名的外层禁止具体名字，内嵌参数可以具名。接受 `sizeof(int (*)(int x))`，拒绝 `sizeof(int x)`。函数定义的外层参数另按 §4.4 检查。
 
 ### 4.3 必须能通过的具体形态（来自 【C】【D】）
 
@@ -127,7 +126,7 @@ type_name
 | `int * get(int i)` | `pointer_opt='*'` + `direct_declarator` 函数后缀 |
 | `int (*fp)(int x)` | `'(' declarator ')'` 内含 `*fp`，再挂函数后缀 |
 | `int apply(int (*callback)(int x), int y)` | 参数 1 具名、参数 2 具名 |
-| `int apply(int (*)(int), int)` | 参数 1 走 `'(' parameter_type_list_opt ')'`（无名） |
+| `int apply(int (*)(int), int)` | 第一个参数用括号内的无名指针加函数后缀，外层无名，仅可声明 |
 | `int sum(int a[10])` / `int sum(int a[], int n)` | 数组后缀 + 可选维度 |
 | `int sum_rows(int (*a)[3], int n)` | 括号声明符 + 数组后缀 |
 | `sizeof(int (*)[3])` | 类型名 = specifiers + 抽象声明符 |
@@ -135,26 +134,33 @@ type_name
 
 ### 4.4 函数定义的形状检查（D8）
 
-文法上 `function_definition : declaration_specifiers declarator compound_statement` 会顺带接受 `int x {}` 与 `int (*fp)(int) {}`，后者被【D】明确判为非法。语法层拆分已被实测否定（v4），改用语义动作检查：
+M4 在 `parser.y` 中为 `declarator`、`direct_declarator` 绑定 `%type <decl>`。M1 已在 `%code requires` 定义 `DeclInfo { int shape; int params_named; }`，由 B 内部使用。声明和定义共用声明符，只在函数体前执行检查。
 
-给 `declarator` / `direct_declarator` 挂一个“形状”语义值，取值如下：
+| 归约 | `shape` | `params_named` |
+| --- | --- | --- |
+| `ID` | 0，直接名字 | 0 |
+| 直接名字加函数后缀 | 1，函数头候选 | 取本层形参表判定值 |
+| 返回值指针前缀，如 `int *get(int i)` | 透传直接声明符 | 透传 |
+| 具名数组、括号包裹的具名声明符、非直接名字加函数后缀 | 2，具名但不能做函数头 | 0 |
+| 无名指针、无名后缀及其派生形式 | 3，无名 | 0 |
 
-| 归约 | 形状 |
-| --- | --- |
-| `direct_declarator : ID` | `0`（名字直接在这一层） |
-| `direct_declarator : direct_declarator '(' params ')'` | 左侧为 `0` → `1`（函数头）；否则 `2` |
-| `direct_declarator : direct_declarator '[' … ']'` | `2` |
-| `direct_declarator : '(' declarator ')'` | `2`（被括号包住的声明符不是函数头） |
-| 其余（`pointer`、无名后缀、抽象形式） | `2` |
+形参表为空或仅有单独的 `void` 时取 1。其他情况逐项检查本层形参是否有名字，全部具名取 1，否则取 0。省略声明符和形状 3 均为无名。括号、数组、指针及其后缀必须保留有无名字的区别。检查 `int (*callback)(int)` 时只看 `callback`，不把内层的 `int` 当作外层无名形参。
 
 ```bison
 function_definition
     : declaration_specifiers declarator
-      { if ($2 != 1) yyerror("declarator is not a function header"); }
+      {
+          if ($2.shape != 1 || !$2.params_named) {
+              yyerror("invalid function header");
+              YYABORT;
+          }
+      }
       compound_statement
+    ;
 ```
 
-效果：`int f(int x) {}` 通过；`int *get(int i) {}` 通过；`int x {}`、`int (*fp)(int) {}`、`int a[3] {}` 被拒。语义动作不影响冲突计数，实测仍为零冲突。**若 B 认为这层检查不值得，可退一步接受过度接受，但必须在 `overview.md` 的风险表与提交说明里如实记录**。
+必须接受 `int add(int, int);`、`int apply(int (*)(int), int);`、`int apply(int (*callback)(int), int y) { return 0; }` 和 `int *get(int i) {}`。
+必须拒绝 `int add(int, int) { return 0; }`、`int apply(int (*)(int), int) { return 0; }`、`int (*fp)(int) {}`、`int x {}`、`int a[3] {}`。每个失败用例只报告一次并立即返回 1。
 
 ## 5. 表达式
 
@@ -201,9 +207,9 @@ cast_expression : unary_expression | '(' type_name ')' cast_expression
 %nonassoc ELSE
 ```
 
-赋值的右结合由 §5.1 的结构保证，第一行不承担消歧职责（保留是为了声明完整，B 若认为它误导可直接删除）。
+赋值右结合由 §5.1 的结构保证。优先级声明随 v1.0 冻结，变更按 `interface.md` §8 执行。`THEN` 和一元优先级标记只供 Bison 消歧，lexer 不返回它们，不计入 49 个正式命名 Token。
 
-前缀 `- + ! ~ * &` 与二元同形，所以一元规则必须显式标注 `%prec`：
+前缀运算的优先级标记如下。
 
 ```bison
 unary_expression
@@ -273,7 +279,7 @@ statement
 ```
 
 - `for` 三处子句全部可选 → `for (;;)` 合法。
-- `case` 后接 `INT_CONST` / `CHAR_CONST` / `ID`，对应【I】“只能接常数和标识符”——字符常量也是常数，v0.1 漏了它。
+- `case` 后只接 `INT_CONST`、`CHAR_CONST` 或 `ID`。
 - `case`/`default` 直接挂在 `statement` 上，不检查是否真在 `switch` 内（那是语义）。
 
 ## 7. 结构体、联合体、枚举、初始化
@@ -311,8 +317,8 @@ initializer
 
 - **`basic_type` 恰好 20 条**，逐字对应【B】的拼写。**裸 `unsigned` 不在其中**，`unsigned x;` 会被拒绝——这是按题目“以下是全部基本类型”的字面口径，记在 §9 O7。
 - `struct { int x, y; } point;` 靠 `id_opt` 实现【F】的“域定义时定义并使用”。
-- 【E】的“只需花括号树”意味着 `{{1,2},{3,4}}` 与扁平 `{1,2,3,4}` 都接受，不需要与类型对应。
-- `char *values2[] = {(char *)0, (char *)values2};` 依赖 cast 出现在初始化器里，由 `assignment_expression` 覆盖（注意原题目录此处写作 `( char * ) values2[] = …`，见 `testplan.md` §5.3）。
+- 【E】纯语法识别，递归接受 `{{1,2},{3,4}}` 与 `{1,2,3,4}`，不建 AST，不检查与类型的对应关系。
+- `char *values2[] = {(char *)0, (char *)values2};` 依赖 cast 出现在初始化器里，题面处理见 `testplan.md` §5.4。
 
 ## 8. 冲突清单与消解手段
 
@@ -331,27 +337,21 @@ initializer
 | C11 | 一元/二元同形 | `- * & +` 两种角色 | `%prec` 标注 | 已验证 |
 | C12 | 实参表逗号 | 用 `expression` 会与逗号运算符冲突 | 用 `assignment_expression` | 已验证 |
 
-“已验证”指上述变体实验中该冲突不出现；B 换写法后需重跑。
+表中“已验证”仅指历史变体。当前实现的结果以 §10 为准。
 
-## 9. 开放项（需 B 实测后回写本文档）
+## 9. 冻结决议
 
-| 编号 | 开放项 | 当前决定 | 变更成本 |
-| --- | --- | --- | --- |
-| O1 | `case` 是否放宽为 `constant_expression` | 严格 `INT_CONST`/`CHAR_CONST`/`ID` | 2 行；若助教用例出现 `case 1+2:` 需放宽 |
-| O2 | `enumerator` 的 `= 5` 是否放宽 | 严格 `INT_CONST` | 1 行 |
-| O3 | 是否支持 `? :` | 不支持 | 需在 `binary` 与 `assignment` 间插一层，约 10 行 |
-| O4 | `int;`、`unsigned;` 这类只有类型没有声明符的声明 | 被接受（`struct S { … };` 需要这条规则） | 与 D8 同类，不做 |
-| O5 | `enum Color;` 被接受（C 里是不完整枚举） | 接受 | 不做 |
-| O6 | `signed` 关键字 | 不支持 | 2 行（`basic_type` 与 `lexer.l` 各一处） |
-| O7 | 裸 `unsigned` 作为完整类型 | 拒绝（按【B】字面） | 1 行；若助教用例出现 `unsigned x;` 需加 |
-| O8 | 函数定义的形状检查（§4.4）是否落实 | 建议落实 | 约 20 行语义动作；不落实则记录为已知过度接受 |
+| 编号 | 判定 |
+| --- | --- |
+| O1 | `case` 只接整数、字符常量或标识符 |
+| O2 | 枚举显式值只接 `INT_CONST` |
+| O3 | 拒绝三元运算符 |
+| O4 | 接受 `int;` 和单独的结构体声明。类型本身必须匹配 §7 |
+| O5 | 接受 `enum Color;` |
+| O6 | `signed` 按标识符处理，不能作类型关键字 |
+| O7 | 裸 `unsigned;`、`unsigned x;` 均拒绝，接受 `unsigned int x;` |
+| O8 | 函数定义必须执行 §4.4 检查，失败时先调用 `yyerror`，立即执行 `YYABORT;` |
 
 ## 10. 验证命令
 
-```bash
-bison -Wall -Werror=conflicts-sr -Werror=conflicts-rr -d -o build/parser.tab.c compiler/parser.y
-```
-
-`parser.y` 内同时写 `%expect 0`：一旦冲突数不为 0，构建直接失败，而不是“看着像过了”。
-
-复现本文档 §3.3 的实测表：保留 v1~v7 七个 `.y` 变体（不需要入库），逐个跑上面这条命令并对比 `grep conflicts` 的输出。
+仓库根目录执行 `make -C compiler conflicts`。由 Makefile 以 Bison 的两类冲突警告为错误，生成 `compiler/build/parser.tab.c` 和 `compiler/build/parser.tab.h`。保留 `%expect 0`，S/R 与 R/R 均须为 0。M1 的空起始规则仅用于接口验收。正式文法接入后再由 A 执行 `make -C compiler test` 和 `make -C compiler smoke`。

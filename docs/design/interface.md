@@ -1,8 +1,8 @@
 # 接口约定（Interface）
 
-> 状态：草案 v0.1 · 维护人：A、B · **冻结后任何改动需两人同时确认**
+> 状态：冻结版 v1.0 · 唯一维护人：B · 评审人：A
 >
-> 本文档是 A（`lexer.l`）与 B（`parser.y`）之间唯一的契约。目标：A 只读本文档就能写 lexer，B 只读本文档就能写 parser，双方不需要再互相提问。
+> B 维护 `parser.y`（含 `yyerror`）和本文档，A 维护 `runtime.h`、`lexer.l` 及 `driver.c`。各文件只允许 DRI 修改并提交，另一方评审。
 
 ## 1. 编译管线与运行模式
 
@@ -12,18 +12,20 @@ source.c ──lexer.l──> token 流 ──parser.y──> 语法判定 ─�
                             └── driver.c 也支持绕过 parser，直接打印 token 流（--tokens）
 ```
 
-单一可执行文件 `build/compiler`，两种模式：
+正式程序为 `compiler/build/compiler`，以下参数均相对于仓库根目录。
 
-| 调用 | 行为 | 用途 |
+| 参数 | 行为 | 用途 |
 | --- | --- | --- |
-| `build/compiler FILE` | 词法 + 语法分析；合法则静默退出 0 | L2/L3 测试、最终交付 |
-| `build/compiler --tokens FILE` | 只跑词法，逐行打印 token 流 | L1 测试，**不依赖 B 的 grammar，A 可独立开发** |
+| `FILE` | 调用 `yyparse()`，合法时返回 0 且双流为空 | 整程序测试 |
+| `--tokens FILE` | driver 循环调用 `yylex()`，逐行输出，不调用 `yyparse()` | 词法测试 |
 
-`--tokens` 模式只依赖 `parser.tab.h`（token 常量）存在，不依赖 `yyparse` 是否正确实现。这是 A 不被 B 阻塞的关键。
+`--tokens` 不执行文法，但链接仍需要 Bison 对象提供 `yylval`、`yyparse` 和 `yyerror`。A 通过 `#include "parser.tab.h"` 读取生成声明。B 通过 `runtime.h` 使用 A 的扫描入口和全局量。M1 的空规则不提供正式语法识别。
 
-## 2. Token 清单（B 原样抄进 `parser.y`）
+## 2. 正式 Token 清单
 
 命名规则：关键字与字面量用大写名字；**单字符运算符一律用 Bison 的字符字面量**（如 `'+'`、`'['`），不声明 `%token`；仅多字符运算符需要命名。
+
+M1 声明全部接口，扫描范围见 `overview.md` §6。下列完整词法行为由 M3 验收。
 
 ### 2.1 关键字（23 个）
 
@@ -68,61 +70,72 @@ Bison 中一个 token 只能有一个语义值类型，所以常量**不重复�
 
 `+ - * / % < > = & ^ | ! ~` `[ ] ( ) { } ; , . :`
 
-**B 自检**：`%token` 清单必须与 §2.1（23 个）+ §2.2（5 个）+ §2.3（21 个）逐项对齐，共 49 个命名 token，无遗漏无多余。
+**B 自检**：`%token` 恰好 49 个命名 Token（23 + 5 + 21）。单字符直接返回字符码，EOF 返回 0。优先级标记不交给 lexer。`ILLEGAL` 只在 driver 输出中出现，禁止声明或返回这个 Token。
 
 ## 3. `%union` 与数据通道
 
 ```c
+%code requires {
+    typedef struct {
+        int shape;
+        int params_named;
+    } DeclInfo;
+}
+
 %union {
-    long long  int_val;    /* INT_CONST 的数值，已按进制解码 */
-    double     float_val;  /* FLOAT_CONST 的数值 */
-    char      *str;        /* ID 名称；CHAR_CONST / STRING_CONST 的原始词素 */
+    long long int_val;
+    double float_val;
+    char *str;
+    DeclInfo decl;
 }
 ```
 
+- `decl` 只供 B 的声明符归约使用，A 不读取也不写入。形状和参数具名判定见 `grammar.md` §4.4。
 - **解析器为全局（非纯）模式**：不启用 `%define api.pure`，`lexer.l` 也不需要 `%option bison-bridge`。`yylval` 由 Bison 生成，flex 直接赋值。这是本项目最简单的组合，避免传参签名不一致。
 - **`str` 只承载 `ID`、`CHAR_CONST`、`STRING_CONST`**：`lexer.l` 用 `malloc` 复制 `yytext`，生命周期到进程结束（本项目不做语义分析，退出即回收；因此不以 sanitizer 结果作门禁）。
 - **`int_val` / `float_val` 的存在意义是测试**：`017` 必须解成 15、`0x2ALL` 必须解成 42。这让 L1 测试可以直接断言数值，抓出进制与后缀解析的 bug。`float_val` 一律按 `double` 存（`f` 后缀也不降精度）。
-- **`--tokens` 的打印不在 `lexer.l` 里**：`lexer.l` 只负责产出 token 与语义值，打印由 `driver.c` 的 `print_token(kind, yytext, yylval)` 完成，`g_tokens_mode` 也定义在 `driver.c`。这样词法规则与输出格式解耦，改格式不动规则。
+- **`--tokens` 的打印不在 `lexer.l` 里**：`lexer.l` 只负责产出 token 与语义值，打印由 `driver.c` 的 `print_token(kind)` 完成，`g_tokens_mode` 也定义在 `driver.c`。这样词法规则与输出格式解耦，改格式不动规则。
 
-## 4. 位置信息
+## 4. 运行时与位置信息
 
-**不使用 Bison 的 `%locations`**（会引入 `YYLTYPE` 的额外传参），改用两个全局量，由 `lexer.l` 在每个 token 起点更新：
+唯一公共声明文件为 `compiler/runtime.h`，不使用 `%locations` 或 `%option yylineno`。
 
-```c
-extern int g_tok_line;   /* 当前 token 起始行，1 起 */
-extern int g_tok_col;    /* 当前 token 起始列，1 起 */
-```
+| 符号 | 定义与权限 |
+| --- | --- |
+| `g_tok_line`、`g_tok_col` | lexer.l 写，driver 和 yyerror 读，均从 1 开始 |
+| `g_filename`、`g_tokens_mode` | driver.c 在扫描前写文件名和 0/1，诊断读取文件名，driver 读取模式 |
+| `g_errors` | driver.c 定义并清零，report_lex_error 和 yyerror 每次各自加一，main 读取 |
+| `yyin`、`yytext` | Flex 定义。driver 指定输入流，lexer 读取。lexer 更新原始词素，driver 在下次扫描前读取 |
+| `yylex`、`yyparse` | lexer.l 提供扫描，parser.y 生成解析入口 |
+| `report_lex_error`、`yyerror` | 分别由 driver.c、parser.y 定义 |
 
-实现方式：在 `lexer.l` 中自定义 `YY_USER_ACTION`，先记录起点，再按 `yytext` 推进 `g_line`/`g_col`（`'\n'` 换行、列归 1）。**不使用 `%option yylineno`**，因为 flex 该选项的递增时机随版本不同，自定义更可移植、也便于断言。
-
-`YY_USER_ACTION` 对**每一条规则**都会执行，包括空白规则与错误规则——所以空白/换行必须靠规则匹配（不要塞进 `yywrap` 之类的钩子），否则行列会漂。验证方式：L1 用例里放一个跨行的程序，断言第二个 token 的行号。
-
-`yyerror` 拿不到 token（Bison 默认只传消息），因此诊断里打印 `g_tok_line`/`g_tok_col` 指向**当前正在处理的 token 起点**。这是刻意选择的近似：对“报错行号”这个测试断言而言足够准确，且免去 `%locations` 的复杂度。
+lexer 的 `YY_USER_ACTION` 在每条规则（含空白和错误）执行前记下起点，再按词素推进。列以字节计，Tab 占一列，LF 换行并复位到第 1 列，CRLF 只换一行，单独 CR 作为一字节空白。EOF 记录下一待扫描位置。L1 覆盖跨行和 CRLF。
 
 ## 5. 错误处理与退出码
 
 ### 5.1 词法错误：报告后跳过，继续扫描
 
-遇到非法字符、未闭合字符串/字符、非法转义、非法后缀（`1uu`）、八进制含 `8`/`9`（`08`）：
-
-1. 向 `stderr` 打印 `文件:行:列: error: 说明: '词素'`；
-2. `g_errors++`；
-3. **丢弃该字符（或该错误片段）继续扫描**，不 `exit`、不中止。
-
-理由：测试要能在一个文件里验多个词法错误，且词法错误大量出现时中止扫描会让诊断信息残缺。
-
-### 5.2 语法错误：立即中止
-
-`yyerror` 打印同格式消息、`g_errors++`，`yyparse` 返回非 0，`driver` 立即退出，**不做错误恢复**（不写 `error ';'` 之类的恢复规则）。理由：语法错误恢复会引入额外冲突，与门禁 G2 冲突；而本项目不需要“一次报全部语法错误”。
-
-### 5.3 返回值与全局量
+遇到非法字符、未闭合引号、非法转义、非法后缀或进制错误时，`lexer.l` 对整个错误片段调用一次：
 
 ```c
-extern int g_errors;   /* 词法 + 语法错误总数，定义在 driver.c */
+void report_lex_error(int line, int col, const char *raw, const char *msg);
 ```
 
-`main` 返回 `g_errors ? 1 : 0`。文件无法打开时打印 `error: cannot open FILE` 并返回 2。
+`driver.c` 在调用期间使用原始词素，向 stderr 写一条诊断，递增 `g_errors` 一次。仅当 `g_tokens_mode == 1` 时，它还向 stdout 写一行 `ILLEGAL`（见 `testplan.md` §3）。lexer 跳过片段继续扫描，不重复打印或计数，不返回错误 Token。
+
+### 5.2 语法错误
+
+`parser.y` 中的 `yyerror(const char *msg)` 按 §5.4 写 stderr 并递增 `g_errors`。不做语法恢复。正式文法在函数头检查失败时调用 `yyerror("invalid function header");` 后立即执行 `YYABORT;`，不得继续解析函数体。
+
+### 5.3 退出码
+
+| 退出码 | 条件 | 输出 |
+| --- | --- | --- |
+| 0 | 扫描无错，普通模式还要求解析成功 | 普通模式双流为空，词法模式仅 stdout 输出 Token |
+| 1 | 词法或语法错误 | stderr 有诊断，普通模式 stdout 为空 |
+| 2 | 参数错误、文件打不开、解析器资源耗尽 | stderr 报告原因，不作为非法程序通过 |
+
+driver 先处理参数及文件错误。普通模式优先保留 `yyparse() == 2`，即使错误计数非零也返回 2。其他情况按解析失败或 `g_errors != 0` 返回 1，否则返回 0。词法模式不调用解析器。
 
 ### 5.4 消息格式（测试会断言，不要随意改动）
 
@@ -130,7 +143,7 @@ extern int g_errors;   /* 词法 + 语法错误总数，定义在 driver.c */
 文件:行:列: error: 说明
 ```
 
-测试对 L3 用例只断言“退出码非零 + 能从 stderr 中提取到 `:行:列: error:` 形式的诊断且行号落点正确”，**不比对说明文字**，也不锚定消息开头。原因有两条：措辞会随 Bison 版本变化；Windows 盘符 `C:` 会让 `^[^:]+:\d+` 这类锚定开头的正则直接失效（`C:\path\f.c:3:5: error:` 里第一个 `:` 后面是 `\`）。
+L3 要求退出码恰为 1，错误行号的顺序和数量匹配。忽略说明文字，不锚定文件名前缀，以兼容 Windows 盘符。
 
 因此统一规定：**测试只做 `:(\d+):(\d+): error:` 的行内提取**，不匹配文件名部分（见 `testplan.md` §4）。说明文字用英文，避免终端编码问题。
 
@@ -143,7 +156,7 @@ extern int g_errors;   /* 词法 + 语法错误总数，定义在 driver.c */
 | 十进制 | `[1-9][0-9]*` |
 | 八进制 | `0[0-7]*`（`0` 单独合法；`08`、`09` 非法） |
 | 十六进制 | `0[xX][0-9a-fA-F]+`（`0x` 后无数字非法） |
-| 后缀 | `u/U` 与 `l/L`、`ll/LL` 的**合法组合**：无、`u`、`l`、`ll`、`ul`、`lu`、`ull`、`llu`；大小写任意；**顺序不限** |
+| 后缀 | 可选一个 `u/U` 和一个长度后缀 `l/L/ll/LL`，两部分顺序不限。双字母长度后缀必须同大小写 |
 | 禁止 | `1uu`、`1lll`、`1lL` 等重复后缀 |
 
 后缀必须写成显式枚举，不能用 `[uUlL]{0,3}` 之类的宽松写法，否则会错误接受 `1uu`——那正是“能否分辨不正确程序”的考点。
@@ -156,17 +169,17 @@ extern int g_errors;   /* 词法 + 语法错误总数，定义在 driver.c */
 | `0[0-9]+` | 报 “invalid digit in octal constant” | 八进制规则之后 |
 | `[0-9]+[uUlL]+` | 报 “invalid integer suffix” | 三条整数规则之后 |
 
-Flex 取最长匹配、同长取先出现者，所以 `017`、`1ul`、`0x2ALL` 仍走合法规则，只有 `08`、`1uu`、`1lll`、`0x` 落到错误规则。实测（flex 2.6.4）：加这三条后 `08`→`ILLEGAL [08]`、`1uu`→`ILLEGAL [1uu]`、`0x`→`ILLEGAL [0x]`，而 `017`→`INT_CONST [017]`、`1ul`→`INT_CONST [1ul]`、`0x2ALL`→`INT_CONST [0x2ALL]` 不受影响。
+Flex 取最长匹配，同长取先出现者。确保 `017`、`1ul`、`0x2ALL` 走合法规则。上述三条是最低覆盖，十六进制非法后缀 `0x2Auu`、含后缀的非法八进制 `08u` 也须各报告一个完整片段。
 
 ### 6.2 浮点
 
 | 项 | 规则 |
 | --- | --- |
 | 完整正则 | `([0-9]+\.[0-9]*\|\.[0-9]+)([eE][+-]?[0-9]+)?[fFlL]?` 或 `[0-9]+[eE][+-]?[0-9]+[fFlL]?` |
-| 指数 | `[eE][+-]?[0-9]+`，可跟在“带小数点”与“纯整数”两种形式之后（宽松项，见 `overview.md` §2.2） |
+| 指数 | `[eE][+-]?[0-9]+`，允许跟在带小数点和纯整数形式之后，见 `overview.md` §2.2 |
 | 后缀 | `f/F` 或 `l/L` |
 | 合法样例 | `1.5`、`.5`、`1.`、`1.5f`、`1e5`、`1.5e-3`、`1.e3` |
-| `1.f` 的实际行为 | **整体是一个浮点常量** `FLOAT_CONST "1.f"`（`1.` 后接合法后缀 `f`）。实测确认，v0.2 之前文档里“不匹配浮点”的说法是错的 |
+| `1.f` | 整体为 `FLOAT_CONST "1.f"`，`f` 是合法后缀 |
 | `1.5.5` | 切成两个浮点 `1.5` 与 `.5`，**不是词法错误**，属语法层（放在 `invalid/syn/`） |
 
 浮点与成员访问的 `.`、`->` 共存，依赖 Flex 最长匹配；`a.x` 中 `a` 是标识符，`.x` 不会被误判为浮点起点。注意 `1abc` 也属“合法 token 序列、语法错误”：切成 `INT_CONST "1"` + `ID "abc"`。
@@ -186,16 +199,16 @@ Flex 取最长匹配、同长取先出现者，所以 `017`、`1ul`、`0x2ALL` �
 
 ## 8. 冻结与变更流程
 
-1. M1 之前：本文档可自由修改。
-2. M1 之后：任何 token 名、`%union` 成员、消息格式的改动，需 A、B 双方确认，并在 `docs/ai-logs/` 对应记录中写明变更原因。
-3. 新增 token（例如将来启用 `? :`）必须先改本文档 §2，再改 `parser.y`，最后改 `lexer.l`——顺序不能颠倒，否则测试基线会漂移。
+1. M1 冻结 v1.0。所有权按 `docs/roles.md` 执行，禁止直接修改对方文件。
+2. 变更须列出旧值、新值、受影响文件和回归样例。范围包含 Token、语义值、运行时、输出、路径、退出码和测试预期。
+3. 文件 DRI 修改并提交，另一方评审通过后方可合入。先更新契约，再同步受影响的实现与用例，重跑冲突检查和相应测试。
 
 ## 9. 双方自检清单
 
 **A（lexer 侧）**
 - [ ] `lexer.l` 只通过 `#include "parser.tab.h"` 取 token，不自定义 token 常量
 - [ ] `YY_USER_ACTION` 中维护 `g_tok_line`/`g_tok_col`，不使用 `%option yylineno`
-- [ ] 无 `exit()`；词法错误只计数并继续
+- [ ] 错误片段只调用一次 `report_lex_error` 并跳过，只有 driver 在 `--tokens` 下输出 `ILLEGAL`
 - [ ] 空白规则包含 `\r`
 - [ ] `--tokens` 输出格式与 `testplan.md` §3 完全一致
 
@@ -204,4 +217,4 @@ Flex 取最长匹配、同长取先出现者，所以 `017`、`1ul`、`0x2ALL` �
 - [ ] `%union` 与本文档 §3 一致
 - [ ] `%define parse.error verbose`，`yyerror` 用 `g_tok_line`/`g_tok_col` 定位
 - [ ] 不使用 `%locations`、不使用错误恢复规则
-- [ ] `make conflicts` 零冲突；`%expect 0` 允许（硬门禁），`%expect 非零` 禁止（掩盖冲突）
+- [ ] `make -C compiler conflicts` 零冲突，保留 `%expect 0`，禁止非零预期

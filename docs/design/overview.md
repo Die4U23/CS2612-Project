@@ -1,127 +1,104 @@
 # 总体设计（Overview）
 
-> 状态：草案 v0.1 · 维护人：A、B · 对应要求：Quiz0930b.pdf 编程任务
+> 状态：冻结版 v1.0 · 唯一维护人：A · 评审人：B
 >
-> 本文档先于代码与 AI 对话存在，满足大作业“编程任务需要先有整体设计，再与 AI 合作完成开发”的要求。
-> 接口细节见 `interface.md`，文法细节见 `grammar.md`，测试细节见 `testplan.md`。
+> 接口见 `interface.md`，文法见 `grammar.md`，测试见 `testplan.md`。v1.0 冻结协作与验收规则，代码进度见 §6。
 
 ## 1. 目标
 
-实现一个 C 语言子集的**前端**：Flex 词法分析 + Bison 语法分析。输出不是目标代码，而是一个**语法判定器**——对合法程序静默返回 0，对不合法程序给出定位准确的诊断并非零退出。
+使用 Flex 与 Bison 实现 C 子集语法判定器。普通模式合法程序返回 0，stdout 和 stderr 均为空。词法或语法错误返回 1，stderr 有诊断。参数错误、文件打不开或解析器资源耗尽返回 2。
 
-本任务不做语义分析、不做类型检查、不生成中间代码，这是 Quiz0930b 的明文范围（【E】节：“语法分析时，只需得到花括号构成的树结构即可，不需要处理这个树结构与类型之间的对应关系”）。
+【E】初始化列表采用纯语法识别，递归识别嵌套、扁平列表及尾逗号，不建 AST，不检查类型与初始化列表的对应关系。整个前端不做类型检查或代码生成。
 
 ## 2. 覆盖范围（Quiz0930b 【A】~【J】逐条）
 
 | 小节 | 要求内容 | 本组决定 | 承接人 |
 | --- | --- | --- | --- |
 | 【A】词法 | 标识符、空白、无注释、整数常量（十/八/十六进制 + 后缀组合）、十进制浮点、字符与字符串常量 | 全做 | A |
-| 【B】类型 | 12 组基本类型（20 种拼写）+ 数组/指针/函数指针/枚举/结构体/联合体 | 全做；`basic_type` 按拼写枚举 20 条，**裸 `unsigned` 不接受** | B |
+| 【B】类型 | 14 组基本类型（20 种拼写）及数组、指针、函数指针、枚举、结构体、联合体 | `basic_type` 枚举 20 条，拒绝裸 `unsigned;` | B |
 | 【C】cast 与 sizeof | `(int *)p`、`sizeof(int)`、`sizeof(int [3])`、`sizeof(int (*)[3])`、`sizeof(int (*)(int x))` | 全做，**包括抽象声明符里带参数名** | B |
-| 【D】函数头与声明 | 普通/无名参数/返回指针/无参/函数指针/函数指针作参数/数组参数（共 11 种形态） | 全做；函数指针不能做函数头这条要在语义动作里拒绝 | B |
-| 【E】初始化 | `{}` 初始化列表、尾逗号、嵌套、扁平 | 全做，只建花括号树 | B |
+| 【D】函数头与声明 | 共 12 种形态，见 `testplan.md` §5.3 | 函数定义必须检查声明符形状与外层参数具名性 | B |
+| 【E】初始化 | 空列表、尾逗号、嵌套与扁平列表 | 纯语法识别，不建 AST | B |
 | 【F】结构体与联合体 | 声明、定义、匿名定义、在域定义时定义并使用 | 全做 | B |
 | 【G】枚举 | `enum Color { RED, GREEN = 5, BLUE };` 与初始化 | 全做，枚举值收窄为 `INT_CONST` | B |
 | 【H】表达式 | 下标/成员/后缀自增、前缀、cast、算术、移位、比较、相等、位运算、逻辑、赋值、逗号 | 全做 | B |
 | 【I】语句 | 空语句、表达式语句、块、if/else、switch/case/default、while、do-while、for、break/continue/return | 全做 | B |
 | 【J】程序 | 变量声明、结构体/联合体声明定义、函数声明与定义 | 全做 | B |
 
-### 2.1 明确不做（并在测试中不出现）
+### 2.1 明确不做
 
 | 不做项 | 理由 |
 | --- | --- |
 | 注释（`/* */`、`//`） | 【A】节明确“没有注释” |
 | `typedef` | 未列出；不做反而消掉了 `(T)(x)` 的经典歧义 |
 | 位域、变参 `...`、`goto`、标号语句 | 未列出 |
-| 预处理指令（`#include` 等） | 输入是程序片段。**测试文件里绝不能写 `#include`**，`#` 是非法字符 |
+| 预处理指令 | 合法输入禁止 `#include`。词法负例可单独验证 `#` 非法 |
 | 三元运算符 `? :` | 【H】节未列出；实现需要在层次文法中插入一层，收益低 |
 | 语义/类型检查/代码生成 | 超出 Quiz0930b 范围 |
 
-### 2.2 主动放宽的两项（记为“宽松项”）
+### 2.2 冻结的扩展
 
-| 放宽项 | 理由（风险不对称） |
+支持前缀 `!`、`~` 和指数浮点（如 `1e5`、`1.5e-3`）。这些是组内扩展，不替代题面要求的覆盖。修改走 `interface.md` §8。
+
+## 3. 文件与唯一维护人
+
+| DRI | 独占修改与提交范围 |
 | --- | --- |
-| 前缀 `!` 与 `~` | 【H】节未列，但 `if (!x)` 是极常见的写法。接受它的代价只是“多认一个运算符”，而拒绝它会可能导致助教的有效用例直接失败 |
-| 浮点指数形式 `1e5`、`1.5e-3` | 【A】节说“十进制形式”，指数属于十进制浮点常规写法；接受成本一个正则分支 |
+| A | `compiler/lexer.l`、`compiler/driver.c`、`compiler/runtime.h`、`compiler/Makefile`、`compiler/tests/`、`docs/design/overview.md`、`docs/design/testplan.md`，负责 M5 集成与冒烟测试 |
+| B | `compiler/parser.y`（含 `yyerror`）、`docs/design/interface.md`、`docs/design/grammar.md` |
 
-判断依据：这两项都不是“非法 C 构造”，助教把它们当作“不正确程序”用例出的可能性极低；反之若助教的有效用例里出现它们，拒绝就会直接丢分。
-
-**但按宽松项对待**：不作为某条 L2 用例的唯一覆盖点，也不在提交说明里声称题目要求它们。若组内决定走严格口径，回退方式是——`!`/`~` 删 2 条一元规则与 2 条 `%prec`；浮点指数删正则里的指数分支。两处删除都不影响其他规则。
-
-## 3. 文件结构
-
-```
-compiler/
-  lexer.l            词法规则（A）
-  parser.y           文法与 %token/%union 声明（B）
-  driver.c           main：参数解析、--tokens 模式、调用 yyparse（A）
-  Makefile           all / test / conflicts / clean（A）
-  build/             生成物与可执行文件，不入库（.gitignore）
-  tests/
-    lex/             词法片段（不要求是完整程序）
-    valid/           合法完整程序
-    invalid/lex/     词法非法
-    invalid/syn/     语法非法
-    expected/        期望输出
-    run_tests.py     测试驱动（A）
-docs/design/         overview.md / interface.md / grammar.md / testplan.md
-docs/ai-logs/        按岗位留存的 AI 对话记录（脱敏）
-```
+禁止直接修改对方文件。接口变更由文件 DRI 修改并提交，另一方评审。所有生成物只写入 `compiler/build/`，不入库，不手工修改。测试输入与预期目录见 `testplan.md` §2。
 
 ## 4. 模块边界与接口
 
-| 边界 | 约定 | 详见 |
-| --- | --- | --- |
-| lexer → parser | token 名、`%union` 成员、位置信息传递方式 | `interface.md` §2~§4 |
-| lexer/parser → driver | 错误计数全局量、退出码、诊断格式 | `interface.md` §5 |
-| parser → 无 | 不建 AST、不做语义动作；唯一例外是 `function_definition` 的声明符形状检查 | `grammar.md` §4.4 |
-| driver → 测试脚本 | `--tokens` 模式的确定性输出格式 | `testplan.md` §3 |
+| 边界 | 约定 |
+| --- | --- |
+| B → A | `parser.y` 唯一定义 49 个正式命名 Token 和 `%union`，生成 `parser.tab.h`。A 不使用 `DeclInfo` |
+| A → B | `runtime.h` 声明共享符号。lexer 提供 `yylex`、位置和词法值，driver 设置输入及错误计数初值 |
+| 词法错误 | lexer 调用 driver 的 `report_lex_error` 后跳过。仅 driver 在 `--tokens` 下输出 `ILLEGAL`，parser 永远收不到该事件 |
+| 语法错误 | B 负责 `yyerror`。正式函数头检查失败先调用 `yyerror` 后立即执行 `YYABORT;` |
+| driver → 测试 | 退出码、双流和行列按 `interface.md` §4–5、`testplan.md` §3–4 验收 |
 
-**关键点：`parser.y` 是唯一持有 `%token` 和 `%union` 的文件**，`lexer.l` 通过 `#include "parser.tab.h"` 取得它们，因此存在单向依赖 A ← B。该依赖必须在第 1 天解除（见 §6 里程碑 M1）。
+单一程序 `compiler/build/compiler` 链接真实的 parser、lexer 和 driver。`--tokens` 仅绕过解析执行，仍链接 Bison 提供的 `yylval` 和 `yyparse`。
 
 ## 5. 验收
 
-以下四条全部满足才算“编程任务完成”：
+在仓库根目录运行。工具为 GNU Make 4.3 或更新版本、Bison 3.8.2、Flex 2.6.4、C11 编译器。正式目录测试使用 Python 3 标准库。
 
-| 编号 | 门禁 | 验证命令 |
+| 编号 | 正式交付条件 | 命令 |
 | --- | --- | --- |
-| G1 | 构建零错误。允许的警告仅限 Flex 生成代码内部 | `make` |
-| G2 | **Bison 零冲突**（S/R 与 R/R 均为 0） | `make conflicts` |
-| G3 | 测试全绿 | `make test` |
-| G4 | 在 Linux 环境从零构建并跑通（助教环境） | WSL/容器内 `make clean && make test` |
-
-G2 是硬性要求：“使用 Bison 语法分析器不应当产生冲突”。口径：**允许 `%expect 0` 作为硬门禁，禁止 `%expect 非零`**（后者是掩盖冲突），同时用 `-Werror=conflicts-sr -Werror=conflicts-rr` 让冲突直接变成构建失败。
-
-G4 不能省——`bison` 生成的中间文件路径写法在 Windows 与 Linux 下不同，只在 Windows 验证过的 Makefile 经常在助教机器上失败。
+| G1 | 完成编译与链接 | `make -C compiler all` |
+| G2 | S/R 和 R/R 都为 0，保留 `%expect 0`，禁止掩盖冲突 | `make -C compiler conflicts` |
+| G3 | 目录扫描的 L1–L3 全过，冒烟通过 | `make -C compiler test`、`make -C compiler smoke` |
+| G4 | Linux 干净构建与复验 | 先执行 `make -C compiler clean`，再依次执行 G2、G1、G3 |
 
 ## 6. 协作时序与里程碑
 
-```
-M1 接口冻结          A + B     %token/%union/位置/报错格式定稿，bison -d 能产出 parser.tab.h
-M2 设计定稿          全组      四份文档可评审，未决项列明负责人
-M3 lexer + L1 测试   A         --tokens 模式可用，词法用例全绿（不依赖 B 的 grammar）
-M4 grammar           B         零冲突 + 合法程序用例通过
-M5 联调              A + B     L2/L3 用例全绿，Linux 复验
-```
+| 阶段 | DRI | 放行条件 |
+| --- | --- | --- |
+| M1 接口冻结 | B | 固定 49 个 Token、语义值与运行时接口，零冲突生成头文件和解析器，A 提供真实扫描及驱动并验证链接和最小样例 |
+| M2 设计核对 | A | 四份设计均为冻结版 v1.0，检查接口与验收约定一致 |
+| M3 词法 | A | 完成【A】及目录扫描，L1 与词法负例通过 |
+| M4 文法 | B | 替换空规则，完成【B】至【J】和函数头检查，零冲突，使用正式 lexer 运行语法用例 |
+| M5 集成与冒烟 | A | 完整执行 G1–G4，按文件归属分派缺陷并复验 |
 
-M3 可以与 M4 并行：`--tokens` 模式只依赖 `parser.tab.h`，不依赖 `yyparse` 的逻辑。
-
+M1 只识别 `int`、标识符、无后缀整数、单字符和空白，提供定位与错误通道。`program: /* empty */ ;` 仅接受空 Token 流。此时 `test` 和 `smoke` 只验收骨架，不代表 G3 或函数头检查已通过。M3、M4 可并行编写，完整行为由 M5 验收。
 
 ## 7. 风险与对策
 
 | 风险 | 等级 | 对策 | 负责人 |
 | --- | --- | --- | --- |
 | 函数指针/数组声明符的递归组合写错，导致大面积语法错误 | 高 | `grammar.md` §4 给出统一声明符方案；先写声明符并单独测通再加语句 | B |
-| 表达式层把 cast 接在错误位置，`(int *)p` 无法作为表达式出现（v0.1 已犯） | 高 | `grammar.md` §5.1 规定 `binary` 基项必须是 `cast`；靠 `c_sizeof.c` / `e_init.c` 兜住 | B |
-| 按“两套声明符 + any_declarator”写会得到 2 个 S/R 冲突（v0.1 已犯） | 高 | 采用 `grammar.md` §4.1 的统一声明符 + 类型名抽象声明符（实测 0 冲突） | B |
+| cast 不可达 | 高 | `grammar.md` §5.1 规定 `binary` 基项必须是 `cast`，以 `c_sizeof.c`、`e_init.c` 验证 | B |
+| 两套声明符的归约冲突 | 高 | 采用 `grammar.md` §4.1 的统一声明符和类型名抽象声明符 | B |
 | 用独立 `function_declarator` 拒绝函数指针做函数头会引入 2 个冲突 | 中 | 改用语义动作的形状检查（`grammar.md` §4.4） | B |
-| 21 个多字符运算符漏声明或多声明 | 中 | `interface.md` §2.3 的 21 项清单逐条核对 | A、B |
+| 21 个多字符运算符漏声明或多声明 | 中 | B 对照 `interface.md` §2.3 检查声明，A 在 L1 验证词素 | B |
 | `08`/`1uu`/`0x` 不加错误规则时会静默切成两个合法 token，测试归类出错 | 中 | `interface.md` §6.1 的三条错误规则 | A |
-| 【E】第二个例子原题写作 `( char * ) values2[] = …`，非法 | 中 | 按 `char *values2[]` 处理并在提交说明中注明（`testplan.md` §5.4） | A |
+| 【E】第三条声明 `values2` 疑似排版有误 | 中 | 按 `char *values2[]` 处理并记录差异，见 `testplan.md` §5.4 | A |
 | 悬空 else 冲突 | 中 | `%nonassoc THEN / ELSE` 两级声明（`grammar.md` §6） | B |
 | `for` 初始化声明与语句产生冲突 | 中 | 【I】节禁止 `for` 内声明，直接收窄文法 | B |
-| `case`/`enum` 常量取值放宽后与助教用例口径不一致 | 中 | 先按字面严格实现，宽松化只需改一行，记录在 `grammar.md` §9 | B |
-| 裸 `unsigned`、`signed` 是否接受与助教口径不一致 | 低 | 按【B】字面拒绝，记录在 `grammar.md` §9 O6/O7 | B |
+| `case` 或枚举过度接受 | 中 | 按 `grammar.md` §9 O1/O2 验收正反例 | B |
+| 裸 `unsigned`、`signed` 是否接受与助教口径不一致 | 低 | 拒绝裸 `unsigned`，`signed` 按标识符处理，见 `grammar.md` §9 O6/O7 | B |
 | Windows CRLF 导致 `\r` 被判为非法字符 | 中 | 空白规则显式包含 `\r` | A |
 | 只在本机验证，助教 Linux 环境构建失败 | 中 | 门禁 G4 | A |
 | 测试只覆盖“应该通过”的用例，非法用例不足 | 高 | `testplan.md` §5 的对偶表强制配对 | A |
